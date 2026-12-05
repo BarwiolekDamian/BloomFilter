@@ -1,0 +1,6 @@
+bin/
+tests/tmp/
+data/
+*.bin
+__pycache__/
+tests/last_run.txt

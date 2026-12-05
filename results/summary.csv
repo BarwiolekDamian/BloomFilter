@@ -1,0 +1,9 @@
+wersja,filtr,konfiguracja,zapytania_ms,q25_ms,q75_ms,mln_zapytan_s,calosc_ms,pamiec_MB
+seq,klasyczny,workers=1,1055.17,1032.84,1175.27,19.0,1320.1,2.5
+omp,klasyczny,workers=10,151.57,149.98,170.09,132.0,344.7,2.5
+mpi (lokalnie),klasyczny,workers=6,491.57,489.51,520.56,40.7,965.1,15.0
+cuda,klasyczny,block=64,13.74,13.53,13.86,1456.1,202.0,198.5
+seq,blokowy,workers=1,1417.2,1355.98,1664.61,14.1,1655.4,2.5
+omp,blokowy,workers=10,173.28,168.7,175.44,115.4,345.0,2.5
+mpi (lokalnie),blokowy,workers=10,309.79,308.34,312.76,64.6,701.2,25.0
+cuda,blokowy,block=128,8.23,8.2,8.82,2429.2,210.4,198.5
