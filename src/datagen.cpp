@@ -1,6 +1,5 @@
 // generator danych testowych
 #include "common.h"
-#include <algorithm>
 
 // generator xorshift64*
 struct Rng {
@@ -22,15 +21,16 @@ int main(int argc, char **argv)
     double hit = 0.5;
     std::string out = "data.bin";
 
+    bool ok = argc % 2 == 1;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (strcmp(argv[i], "-n") == 0) n = atoll(argv[i + 1]);
         else if (strcmp(argv[i], "-q") == 0) q = atoll(argv[i + 1]);
         else if (strcmp(argv[i], "-s") == 0) seed = atoll(argv[i + 1]);
         else if (strcmp(argv[i], "--hit") == 0) hit = atof(argv[i + 1]);
         else if (strcmp(argv[i], "-o") == 0) out = argv[i + 1];
-        else argc = 0; // zla opcja
+        else ok = false;
     }
-    if (argc % 2 == 0 || hit < 0 || hit > 1) {
+    if (!ok || hit < 0 || hit > 1) {
         printf("uzycie: %s -n klucze -q zapytania --hit udzial_trafien -s ziarno -o plik\n", argv[0]);
         return 1;
     }

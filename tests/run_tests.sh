@@ -36,23 +36,38 @@ test_case() {
     shift 3
     echo "test: n=$n q=$q hit=$hit $*"
     run ./bin/datagen -n $n -q $q --hit $hit -s 7 -o $TMP/data.bin
+
+    # mala partia przy 3 procesach mpi (jeden dostaje 0 zapytan) tylko dla malych danych, inaczej trwa za dlugo
+    small=2
+    if [ $q -gt 2000 ]; then
+        small=50001
+    fi
+
     for type in classic blocked; do
         opts="-i $TMP/data.bin -t $type $*"
         run ./bin/bloom_seq $opts --exact -o $TMP/mask_ref.bin -f $TMP/filter_ref.bin
+
+        run ./bin/bloom_seq $opts --batch 777 -o $TMP/mask.bin
+        compare $TMP/mask_ref.bin $TMP/mask.bin "$type seq partie maska"
 
         for build in atomic local; do
             run ./bin/bloom_omp $opts -p 4 --build $build -o $TMP/mask.bin -f $TMP/filter.bin
             compare $TMP/mask_ref.bin $TMP/mask.bin "$type omp $build maska"
             compare $TMP/filter_ref.bin $TMP/filter.bin "$type omp $build filtr"
         done
+        run ./bin/bloom_omp $opts -p 4 --batch 777 -o $TMP/mask.bin
+        compare $TMP/mask_ref.bin $TMP/mask.bin "$type omp partie maska"
 
         for np in 1 3; do
             run mpirun --oversubscribe -np $np ./bin/bloom_mpi $opts -o $TMP/mask.bin -f $TMP/filter.bin
             compare $TMP/mask_ref.bin $TMP/mask.bin "$type mpi np=$np maska"
             compare $TMP/filter_ref.bin $TMP/filter.bin "$type mpi np=$np filtr"
         done
+        for batch in $small 7777; do
+            run mpirun --oversubscribe -np 3 ./bin/bloom_mpi $opts --batch $batch -o $TMP/mask.bin
+            compare $TMP/mask_ref.bin $TMP/mask.bin "$type mpi partie $batch maska"
+        done
 
-        # mala partia zeby sprawdzic dzielenie na kawalki
         run ./bin/bloom_cuda $opts --block 128 --batch 1000 -o $TMP/mask.bin -f $TMP/filter.bin
         compare $TMP/mask_ref.bin $TMP/mask.bin "$type cuda maska"
         compare $TMP/filter_ref.bin $TMP/filter.bin "$type cuda filtr"

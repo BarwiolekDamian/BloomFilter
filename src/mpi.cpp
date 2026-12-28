@@ -40,13 +40,12 @@ int main(int argc, char **argv)
     MPI_Barrier(MPI_COMM_WORLD);
     double start = MPI_Wtime();
 
-    uint64_t nq[2] = {0, 0};
+    // proces 0 wczytuje dane i wysyla reszcie n i q, n = UINT64_MAX oznacza blad
+    uint64_t nq[2] = {UINT64_MAX, 0};
     if (rank == 0) {
         if (load_data(p.input, d)) {
             nq[0] = d.n;
             nq[1] = d.q;
-        } else {
-            nq[0] = UINT64_MAX; // blad wczytania
         }
         t.load = MPI_Wtime() - start;
     }
@@ -58,7 +57,7 @@ int main(int argc, char **argv)
     uint64_t n = nq[0], q = nq[1];
     set_size(p, n);
 
-    // liczniki w mpi to int
+    // liczniki w funkcjach mpi sa typu int
     if (q > 2000000000ULL || p.m / 32 > 2000000000ULL) {
         if (rank == 0)
             printf("za duze dane dla mpi\n");
@@ -75,49 +74,64 @@ int main(int argc, char **argv)
         t.build = MPI_Wtime() - t0;
     }
 
-    // rozeslanie gotowego filtra
     MPI_Barrier(MPI_COMM_WORLD);
     double t0 = MPI_Wtime();
     MPI_Bcast(filter.data(), words, MPI_UINT32_T, 0, MPI_COMM_WORLD);
     MPI_Barrier(MPI_COMM_WORLD);
     t.dist = MPI_Wtime() - t0;
 
-    // podzial zapytan, pierwsze procesy dostaja po jednym wiecej
+    // filtr jest juz u wszystkich, zapytania ida partiami:
+    // rozdzielenie partii, sprawdzenie, zebranie odpowiedzi w procesie 0
+    uint64_t batch = batch_size(p, q);
+    std::vector<uint64_t> my_queries(batch / size + 1);
+    std::vector<uint8_t> my_mask(batch / size + 1);
     std::vector<int> counts(size), displs(size);
-    for (int i = 0; i < size; i++) {
-        counts[i] = q / size;
-        if (i < (int)(q % size))
-            counts[i]++;
-        displs[i] = 0;
-        if (i > 0)
-            displs[i] = displs[i - 1] + counts[i - 1];
-    }
-    int my_q = counts[rank];
-    std::vector<uint64_t> my_queries(my_q);
-    std::vector<uint8_t> my_mask(my_q);
-
-    t0 = MPI_Wtime();
-    MPI_Scatterv(d.queries.data(), counts.data(), displs.data(), MPI_UINT64_T, my_queries.data(), my_q,
-                 MPI_UINT64_T, 0, MPI_COMM_WORLD);
-    MPI_Barrier(MPI_COMM_WORLD);
-    t.in = MPI_Wtime() - t0;
-
-    t0 = MPI_Wtime();
-    for (int i = 0; i < my_q; i++)
-        my_mask[i] = check_key(filter.data(), p.type, p.m, p.k, my_queries[i]);
-    double my_time = MPI_Wtime() - t0;
-    // czas zapytan = czas najwolniejszego procesu
-    MPI_Reduce(&my_time, &t.query, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
-
     std::vector<uint8_t> mask;
     if (rank == 0)
         mask.resize(q);
-    MPI_Barrier(MPI_COMM_WORLD);
-    t0 = MPI_Wtime();
-    MPI_Gatherv(my_mask.data(), my_q, MPI_UINT8_T, mask.data(), counts.data(), displs.data(), MPI_UINT8_T, 0,
-                MPI_COMM_WORLD);
-    MPI_Barrier(MPI_COMM_WORLD);
-    t.out = MPI_Wtime() - t0;
+
+    for (uint64_t off = 0; off < q; off += batch) {
+        int cnt = std::min(batch, q - off);
+        for (int i = 0; i < size; i++) {
+            counts[i] = cnt / size;
+            if (i < cnt % size)
+                counts[i]++;
+            displs[i] = 0;
+            if (i > 0)
+                displs[i] = displs[i - 1] + counts[i - 1];
+        }
+        int my_q = counts[rank];
+        uint64_t *all_queries = NULL;
+        uint8_t *all_mask = NULL;
+        if (rank == 0) {
+            all_queries = d.queries.data() + off;
+            all_mask = mask.data() + off;
+        }
+
+        MPI_Barrier(MPI_COMM_WORLD);
+        double batch_start = MPI_Wtime();
+        MPI_Scatterv(all_queries, counts.data(), displs.data(), MPI_UINT64_T, my_queries.data(), my_q,
+                     MPI_UINT64_T, 0, MPI_COMM_WORLD);
+        MPI_Barrier(MPI_COMM_WORLD);
+        t.in += MPI_Wtime() - batch_start;
+
+        t0 = MPI_Wtime();
+        for (int i = 0; i < my_q; i++)
+            my_mask[i] = check_key(filter.data(), p.type, p.m, p.k, my_queries[i]);
+        double my_time = MPI_Wtime() - t0;
+        // czas zapytan = czas najwolniejszego procesu
+        double max_time = 0;
+        MPI_Reduce(&my_time, &max_time, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+        t.query += max_time;
+
+        MPI_Barrier(MPI_COMM_WORLD);
+        t0 = MPI_Wtime();
+        MPI_Gatherv(my_mask.data(), my_q, MPI_UINT8_T, all_mask, counts.data(), displs.data(), MPI_UINT8_T, 0,
+                    MPI_COMM_WORLD);
+        MPI_Barrier(MPI_COMM_WORLD);
+        t.out += MPI_Wtime() - t0;
+        t.batches.push_back(MPI_Wtime() - batch_start);
+    }
     t.total = MPI_Wtime() - start;
 
     int ret = 0;
@@ -126,8 +140,9 @@ int main(int argc, char **argv)
             printf("uwaga: wszystko na jednym komputerze (wynik lokalny)\n");
         double after = t.in + t.query + t.out;
         if (after > 0)
-            printf("zapytania/s po rozeslaniu filtra: %.3e\n", q / after);
-        uint64_t mem = (uint64_t)size * words * 4; // kazdy proces ma kopie
+            printf("zapytania/s po rozeslaniu filtra (caly wsad): %.3e\n", q / after);
+        // kazdy proces trzyma swoja kopie filtra
+        uint64_t mem = (uint64_t)size * words * 4;
         ret = print_results("mpi", p, d, t, size, nodes, mem, mask, filter);
     }
     MPI_Bcast(&ret, 1, MPI_INT, 0, MPI_COMM_WORLD);

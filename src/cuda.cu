@@ -18,7 +18,7 @@ void timer_start()
     cudaEventRecord(ev_start);
 }
 
-// zwraca czas w sekundach od timer_start
+// czeka az gpu skonczy i zwraca czas w sekundach od timer_start
 double timer_stop()
 {
     cudaEventRecord(ev_stop);
@@ -28,8 +28,7 @@ double timer_stop()
     return ms / 1000.0;
 }
 
-// jeden watek = jeden klucz
-// kilka watkow moze trafic w to samo slowo, dlatego atomicOr
+// jeden watek = jeden klucz, kilka watkow moze trafic w to samo slowo, dlatego atomicOr
 __global__ void build_kernel(uint32_t *filter, int type, uint64_t m, int k, uint64_t *keys, uint64_t n)
 {
     uint64_t i = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -58,7 +57,8 @@ int main(int argc, char **argv)
     if (!read_args(argc, argv, p))
         return 1;
 
-    CHECK(cudaFree(0)); // inicjalizacja gpu przed pomiarem
+    // inicjalizacja gpu przed pomiarem
+    CHECK(cudaFree(0));
     cudaEventCreate(&ev_start);
     cudaEventCreate(&ev_stop);
 
@@ -71,9 +71,7 @@ int main(int argc, char **argv)
     set_size(p, d.n);
 
     uint64_t words = p.m / 32;
-    uint64_t batch = d.q;
-    if (p.batch > 0 && p.batch < d.q)
-        batch = p.batch;
+    uint64_t batch = batch_size(p, d.q);
     int bs = p.block;
 
     uint32_t *d_filter;
@@ -101,30 +99,32 @@ int main(int argc, char **argv)
     }
     t.build = timer_stop();
 
-    // zapytania wysylamy partiami
     std::vector<uint8_t> mask(d.q);
     for (uint64_t off = 0; off < d.q; off += batch) {
-        uint64_t cnt = batch;
-        if (off + cnt > d.q)
-            cnt = d.q - off;
+        uint64_t cnt = std::min(batch, d.q - off);
 
         timer_start();
         CHECK(cudaMemcpy(d_queries, d.queries.data() + off, cnt * 8, cudaMemcpyHostToDevice));
-        t.in += timer_stop();
+        double t_in = timer_stop();
 
         timer_start();
         query_kernel<<<(cnt + bs - 1) / bs, bs>>>(d_filter, p.type, p.m, p.k, d_queries, d_mask, cnt);
         CHECK(cudaGetLastError());
-        t.query += timer_stop();
+        double t_kernel = timer_stop();
 
         timer_start();
         CHECK(cudaMemcpy(mask.data() + off, d_mask, cnt, cudaMemcpyDeviceToHost));
-        t.out += timer_stop();
+        double t_out = timer_stop();
+
+        t.in += t_in;
+        t.query += t_kernel;
+        t.out += t_out;
+        t.batches.push_back(t_in + t_kernel + t_out);
     }
     CHECK(cudaDeviceSynchronize());
     t.total = now() - start;
 
-    // filtr kopiujemy tylko zeby moc go zapisac i porownac
+    // filtr kopiujemy tylko po to, zeby mozna go bylo zapisac i porownac w testach
     std::vector<uint32_t> filter(words);
     CHECK(cudaMemcpy(filter.data(), d_filter, words * 4, cudaMemcpyDeviceToHost));
 
@@ -134,6 +134,7 @@ int main(int argc, char **argv)
     cudaFree(d_mask);
 
     printf("gpu: blok %d, partia %llu\n", bs, (ull)batch);
-    uint64_t mem = words * 4 + d.n * 8 + batch * 9; // pamiec na gpu
+    // pamiec na karcie: filtr, klucze, partia zapytan i maski
+    uint64_t mem = words * 4 + d.n * 8 + batch * 9;
     return print_results("cuda", p, d, t, 1, 1, mem, mask, filter);
 }

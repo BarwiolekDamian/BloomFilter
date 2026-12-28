@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <chrono>
+#include <algorithm>
 
 // zeby funkcje dzialaly tez na gpu
 #ifdef __CUDACC__
@@ -19,7 +20,7 @@
 
 #define CLASSIC 0
 #define BLOCKED 1
-#define BLOCK_BITS 512 // 64 bajty = linia cache
+#define BLOCK_BITS 512
 #define MAGIC 0x31304d4f4f4c4250ULL
 
 typedef unsigned long long ull;
@@ -45,12 +46,13 @@ HD inline void get_hashes(uint64_t key, uint64_t &h1, uint64_t &h2)
 HD inline uint64_t bit_pos(int type, uint64_t h1, uint64_t h2, int i, uint64_t m)
 {
     if (type == CLASSIC)
-        return (h1 + i * (h2 | 1)) % m; // double hashing
+        return (h1 + i * (h2 | 1)) % m;
 
-    // blokowy: h1 wybiera blok, bity w bloku bierzemy z h2 po 9 bitow
+    // blokowy: h1 wybiera blok 512 bitow, bity w bloku to kolejne 9-bitowe kawalki h2
+    // (w 64 bitach mieszcza sie tylko 7 kawalkow, potem mieszamy h2 jeszcze raz)
     uint64_t block = h1 % (m / BLOCK_BITS);
     uint64_t h = h2;
-    for (int r = 0; r < i / 7; r++) // w 64 bitach mieszcza sie tylko 7 kawalkow
+    for (int r = 0; r < i / 7; r++)
         h = mix64(h);
     return block * BLOCK_BITS + ((h >> (9 * (i % 7))) & 511);
 }
@@ -77,13 +79,12 @@ inline void insert_key(uint32_t *filter, int type, uint64_t m, int k, uint64_t k
     }
 }
 
-// teoretyczny fpr
 inline double fpr_classic(double n, double m, int k)
 {
     return pow(1 - exp(-k * n / m), k);
 }
 
-// dla blokowego liczba kluczy w bloku ma rozklad poissona
+// w blokowym liczba kluczy w bloku ma rozklad poissona, liczymy srednia fpr po tym rozkladzie
 inline double fpr_blocked(double n, double m, int k)
 {
     double lambda = n * BLOCK_BITS / m;
@@ -106,14 +107,14 @@ inline double now()
 struct Params {
     std::string input, mask_file, filter_file, csv_file;
     int type = CLASSIC;
-    double bpk = 10;   // bity na klucz
-    uint64_t m = 0;    // rozmiar filtra w bitach
-    int k = 0;         // 0 = optymalne
-    int threads = 0;   // omp
-    int local = 0;     // omp: 0 - atomic, 1 - lokalne kopie
-    int block = 256;   // cuda
-    uint64_t batch = 0; // cuda: 0 = wszystko naraz
-    int exact = 0;     // seq
+    double bpk = 10;
+    uint64_t m = 0;
+    int k = 0;
+    int threads = 0;
+    int local = 0;
+    int block = 256;
+    uint64_t batch = 0;
+    int exact = 0;
 };
 
 inline void usage(const char *name)
@@ -122,15 +123,15 @@ inline void usage(const char *name)
     printf("  -t classic|blocked   typ filtra\n");
     printf("  -b x                 bity na klucz (domyslnie 10)\n");
     printf("  -m x                 rozmiar filtra w bitach\n");
-    printf("  -k x                 liczba funkcji haszujacych\n");
+    printf("  -k x                 liczba funkcji haszujacych (domyslnie optymalna)\n");
     printf("  -o plik              zapis maski odpowiedzi\n");
     printf("  -f plik              zapis filtra\n");
     printf("  -c plik              dopisanie wyniku do csv\n");
     printf("  -p x                 liczba watkow (omp)\n");
     printf("  --build atomic|local sposob budowy (omp)\n");
     printf("  --block x            watki w bloku (cuda)\n");
-    printf("  --batch x            rozmiar partii (cuda)\n");
-    printf("  --exact              sprawdzenie dokladnym zbiorem (seq)\n");
+    printf("  --batch x            rozmiar partii zapytan, 0 = wszystkie naraz\n");
+    printf("  --exact              dokladny zbior i przesiew dwuetapowy (seq)\n");
 }
 
 inline bool read_args(int argc, char **argv, Params &p, bool print = true)
@@ -172,14 +173,15 @@ inline bool read_args(int argc, char **argv, Params &p, bool print = true)
     return true;
 }
 
-// liczymy m i k jak juz wiadomo ile jest kluczy
+// m i k liczymy dopiero jak wiadomo ile jest kluczy
 inline void set_size(Params &p, uint64_t n)
 {
     if (p.k == 0) {
         double b = p.bpk;
         if (p.m > 0 && n > 0)
             b = (double)p.m / n;
-        p.k = round(b * log(2.0)); // optymalne k = m/n * ln2
+        // optymalne k = m/n * ln2
+        p.k = round(b * log(2.0));
         if (p.k < 1)
             p.k = 1;
     }
@@ -189,6 +191,13 @@ inline void set_size(Params &p, uint64_t n)
     p.m = (p.m + BLOCK_BITS - 1) / BLOCK_BITS * BLOCK_BITS;
     if (p.m == 0)
         p.m = BLOCK_BITS;
+}
+
+inline uint64_t batch_size(Params &p, uint64_t q)
+{
+    if (p.batch > 0 && p.batch < q)
+        return p.batch;
+    return q;
 }
 
 struct Header {
@@ -201,10 +210,10 @@ struct Data {
     double hit = 0;
     std::vector<uint64_t> keys;
     std::vector<uint64_t> queries;
-    std::vector<uint8_t> truth; // 1 jesli zapytanie jest w zbiorze
+    std::vector<uint8_t> truth;
 };
 
-// format pliku: naglowek, klucze, zapytania, prawdziwe odpowiedzi
+// plik: naglowek, klucze, zapytania, prawdziwe odpowiedzi (1 = zapytanie jest w zbiorze)
 inline bool load_data(std::string path, Data &d)
 {
     FILE *f = fopen(path.c_str(), "rb");
@@ -250,13 +259,25 @@ inline void save_file(std::string path, const void *buf, size_t size)
     fclose(f);
 }
 
-// czasy w sekundach
+// wszystkie czasy w sekundach
 struct Times {
-    double load = 0, build = 0, dist = 0, in = 0, query = 0, out = 0, total = 0, exact = 0;
+    double load = 0, build = 0, dist = 0, in = 0, query = 0, out = 0, total = 0;
+    double exact = 0, two = 0;
+    std::vector<double> batches;
 };
 
-// wypisanie wynikow, zapis plikow i csv
-// zwraca 1 jesli filtr zgubil jakis klucz
+inline double percentile(std::vector<double> v, double x)
+{
+    if (v.empty())
+        return 0;
+    std::sort(v.begin(), v.end());
+    size_t i = (size_t)ceil(x * v.size());
+    if (i > 0)
+        i--;
+    return v[i];
+}
+
+// wypisuje wyniki i zapisuje pliki, zwraca 1 jesli filtr zgubil jakis klucz
 inline int print_results(const char *version, Params &p, Data &d, Times &t, int workers, int nodes,
                          uint64_t mem, std::vector<uint8_t> &mask, std::vector<uint32_t> &filter)
 {
@@ -281,6 +302,8 @@ inline int print_results(const char *version, Params &p, Data &d, Times &t, int 
     double qps = 0;
     if (t.query > 0)
         qps = d.q / t.query;
+    double med = percentile(t.batches, 0.5);
+    double p95 = percentile(t.batches, 0.95);
     const char *type_name = p.type == CLASSIC ? "classic" : "blocked";
 
     printf("wersja: %s, procesy/watki: %d, wezly: %d, filtr: %s\n", version, workers, nodes, type_name);
@@ -289,6 +312,7 @@ inline int print_results(const char *version, Params &p, Data &d, Times &t, int 
     printf("czasy [s]: wczytanie=%.4f budowa=%.4f rozeslanie=%.4f wejscie=%.4f zapytania=%.4f "
            "wyjscie=%.4f calosc=%.4f\n", t.load, t.build, t.dist, t.in, t.query, t.out, t.total);
     printf("zapytania/s: %.3e\n", qps);
+    printf("partie: %d, czas partii mediana=%.6f s p95=%.6f s\n", (int)t.batches.size(), med, p95);
     printf("pamiec: %.2f MB\n", mem / 1e6);
     printf("TP=%llu FP=%llu TN=%llu FN=%llu\n", tp, fp, tn, fn);
     printf("FPR=%.6f (teoria %.6f)\n", fpr, theory);
@@ -301,27 +325,25 @@ inline int print_results(const char *version, Params &p, Data &d, Times &t, int 
     if (p.csv_file != "") {
         FILE *f = fopen(p.csv_file.c_str(), "a");
         if (f) {
+            // do pustego pliku najpierw naglowek
             fseek(f, 0, SEEK_END);
-            if (ftell(f) == 0) // pusty plik - najpierw naglowek
+            if (ftell(f) == 0)
                 fprintf(f, "version,type,n,q,hit,seed,m,k,bpk,workers,nodes,build_mode,block,batch,"
                            "t_load,t_build,t_dist,t_in,t_query,t_out,t_total,t_exact,"
-                           "tp,fp,tn,fn,fpr,fpr_theory,qps,mem_bytes\n");
+                           "tp,fp,tn,fn,fpr,fpr_theory,qps,mem_bytes,t_two,batches,t_batch_med,t_batch_p95\n");
             const char *build = "-";
             if (strcmp(version, "omp") == 0)
                 build = p.local ? "local" : "atomic";
             int block = 0;
-            ull batch = 0;
-            if (strcmp(version, "cuda") == 0) {
+            if (strcmp(version, "cuda") == 0)
                 block = p.block;
-                batch = p.batch;
-            }
             fprintf(f, "%s,%s,%llu,%llu,%.4f,%llu,%llu,%d,%.4f,%d,%d,%s,%d,%llu,", version, type_name,
                     (ull)d.n, (ull)d.q, d.hit, (ull)d.seed, (ull)p.m, p.k, bpk, workers, nodes, build, block,
-                    batch);
+                    (ull)p.batch);
             fprintf(f, "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,", t.load, t.build, t.dist, t.in, t.query,
                     t.out, t.total, t.exact);
-            fprintf(f, "%llu,%llu,%llu,%llu,%.8f,%.8f,%.1f,%llu\n", tp, fp, tn, fn, fpr, theory, qps,
-                    (ull)mem);
+            fprintf(f, "%llu,%llu,%llu,%llu,%.8f,%.8f,%.1f,%llu,", tp, fp, tn, fn, fpr, theory, qps, (ull)mem);
+            fprintf(f, "%.6f,%d,%.8f,%.8f\n", t.two, (int)t.batches.size(), med, p95);
             fclose(f);
         }
     }

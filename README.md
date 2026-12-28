@@ -29,6 +29,11 @@ Najpierw generujemy dane:
 
 (-n liczba kluczy w zbiorze, -q liczba zapytań, --hit jaka część zapytań jest w zbiorze, -s ziarno)
 
+Plik ma nagłówek (magic, n, q, ziarno, hit), potem n kluczy (`uint64`), q zapytań (`uint64`)
+i q bajtów z prawdziwą odpowiedzią (1 - zapytanie jest w zbiorze). Klucze są losowane innym
+generatorem niż zapytania (ziarno*2 i ziarno*2+1), zapytania spoza zbioru są sprawdzane,
+że naprawdę go nie ma. To samo ziarno daje zawsze ten sam plik.
+
 Potem każda wersja na tych samych danych:
 
 ```
@@ -51,8 +56,9 @@ Opcje (`-h` wypisuje listę):
 - `-c plik.csv` - dopisuje wynik do csv
 - `-p` - liczba wątków (OpenMP)
 - `--build atomic` / `--build local` - sposób budowania filtra (OpenMP)
-- `--block`, `--batch` - rozmiar bloku i partii zapytań (CUDA)
-- `--exact` - dodatkowo sprawdza wynik dokładnym zbiorem (tylko seq)
+- `--batch x` - zapytania są przetwarzane partiami po x (wszystkie wersje, 0 = wszystkie naraz)
+- `--block` - liczba wątków w bloku (CUDA)
+- `--exact` - dodatkowo sprawdza wynik dokładnym zbiorem i liczy przesiew dwuetapowy (tylko seq)
 
 ## Co wypisuje program
 
@@ -63,6 +69,10 @@ Opcje (`-h` wypisuje listę):
 - FPR - FP / (FP + TN), zmierzony i z wzoru
 - czasy: wczytanie pliku, budowa filtra, rozesłanie filtra (MPI), wejście/wyjście (MPI - rozdzielenie
   zapytań i zebranie wyników, CUDA - kopiowanie na kartę i z karty), zapytania, całość
+- partie: ile ich było, mediana i P95 czasu jednej partii. W seq i OpenMP to sam czas sprawdzania,
+  w MPI i CUDA razem z rozdzieleniem/kopiowaniem i zebraniem wyników
+- z `--exact`: czas samego zbioru dokładnego dla wszystkich zapytań oraz przesiew dwuetapowy
+  (filtr, a potem zbiór dokładny tylko dla odpowiedzi "może być") i ile zapytań filtr odrzucił
 
 ## Testy
 
@@ -82,8 +92,37 @@ python scripts/plot.py
 ```
 
 `env_info.sh` zapisuje informacje o komputerze, `run_experiments.sh` robi pomiary (każda konfiguracja
-1 raz na rozgrzewkę i 5 razy pomiar), wyniki są w `results/raw/`. `plot.py` robi wykresy do
-`results/plots/` i tabelkę `results/summary.csv`. U nas `plot.py` odpalaliśmy pythonem z Windowsa.
+1 raz na rozgrzewkę i 5 razy pomiar, każdy pomiar to osobne uruchomienie programu), wyniki są
+w `results/raw/`. `plot.py` robi wykresy do `results/plots/` i tabelki w `results/`.
+U nas `plot.py` odpalaliśmy pythonem z Windowsa.
+
+Można puścić tylko wybrane kroki, np. `bash scripts/run_experiments.sh e2 e6`. Każdy krok najpierw
+kasuje swoje stare pliki csv. Całość trwa długo (około godziny), lepiej nic wtedy nie robić na komputerze.
+
+| krok | co mierzy | pliki |
+|---|---|---|
+| e1 | FPR zmierzony i z wzoru dla 2-24 bitów na klucz, 5 ziaren | `e1_fpr.csv` |
+| e2 | klasyczny vs blokowy przy tym samym FPR (1%, 0,1%, 0,01%) - pamięć i zapytania/s we wszystkich wersjach | `e2_calib.csv`, `e2_test.csv` |
+| e3 | OpenMP 1-12 wątków, budowa atomic i local | `e3_omp.csv` |
+| e4 | MPI 1-12 procesów, czas rozesłania filtra | `e4_mpi.csv` |
+| e5 | CUDA - rozmiar bloku i partii | `e5_cuda_block.csv`, `e5_cuda_batch.csv` |
+| e6 | udział trafień 0-1 we wszystkich wersjach | `e6_hit.csv` |
+| e7 | rozmiar partii 1e3-1e7 we wszystkich wersjach, czas jednej partii (mediana, P95) | `e7_batch.csv` |
+| e8 | wersja sekwencyjna | `e8_seq.csv` |
+| e9 | przesiew dwuetapowy dla różnego udziału trafień | `e9_two.csv` |
+| e10 | zapełnienie (4-24 bity na klucz), rozmiar filtra 0,25-25 MB, liczba zapytań na GPU | `e10_*.csv` |
+
+W e2 rozmiar filtra dobieramy na osobnym pliku kalibracyjnym (inne ziarno, same zapytania spoza zbioru):
+bierzemy najmniejszy filtr, który ma FPR nie większy niż docelowy. FPR podajemy już na danych testowych,
+żeby wynik nie był dopasowany do danych, na których dobieraliśmy rozmiar.
+
+Ustawienia (zmienne przed poleceniem): `N` i `Q` - rozmiar danych (domyślnie 2e6 i 2e7), `REPS` - liczba
+pomiarów (5), `P_OMP`, `P_MPI` - wątki i procesy w krokach e2, e6, e7, e10 (6), `BS` - blok CUDA (128),
+`DATA_DIR` - gdzie trzymać dane (`~/prir_data`), `OUT` - katalog na csv (`results/raw`).
+Przykład: `REPS=10 bash scripts/run_experiments.sh e3`.
+
+MPI uruchamiamy na jednym komputerze, więc wszystkie wyniki MPI są lokalne (nie jest to skalowanie
+na klastrze).
 
 ## Pliki
 
@@ -109,3 +148,27 @@ trochę większy.
 - MPI - proces 0 buduje filtr i wysyła go do wszystkich (`MPI_Bcast`), zapytania są rozdzielane
   przez `MPI_Scatterv` a wyniki zbierane przez `MPI_Gatherv`
 - CUDA - jeden wątek na klucz przy budowie (`atomicOr`), jeden wątek na zapytanie przy sprawdzaniu
+
+Haszowanie i operacje na bitach są napisane przez nas. Z biblioteki standardowej używamy tylko
+`std::sort` i `std::binary_search` w zbiorze dokładnym (sprawdzanie wyników, czas liczony osobno)
+i w generatorze danych.
+
+## Podział pracy
+
+Damian Barwiołek (D/142949):
+
+- wspólne funkcje w `common.h` (haszowanie, filtr klasyczny, wczytywanie danych, wypisywanie wyników)
+- generator danych (`datagen`)
+- wersja sekwencyjna i zbiór dokładny z przesiewem dwuetapowym
+- wersja OpenMP (budowa atomic i z lokalnymi kopiami)
+- testy poprawności (`tests/run_tests.sh`)
+
+Maksymilian Toczek (D/143032):
+
+- filtr blokowy i wzór na jego FPR
+- wersja MPI (rozsyłanie filtra, partie zapytań)
+- wersja CUDA (kernele, partie, pomiar czasów na karcie)
+- skrypty pomiarów i wykresów (`scripts/`)
+
+Razem: format danych, dobór eksperymentów, analiza wyników i sprawozdanie. Każdy przejrzał kod drugiej
+osoby, tak żeby obaj rozumieli wszystkie wersje.

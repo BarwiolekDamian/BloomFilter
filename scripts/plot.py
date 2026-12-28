@@ -2,6 +2,7 @@
 # uruchomienie: python scripts/plot.py
 
 import os
+import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
@@ -10,6 +11,7 @@ OUT = "results/plots/"
 os.makedirs(OUT, exist_ok=True)
 
 names = {"classic": "klasyczny", "blocked": "blokowy"}
+versions = {"seq": "sekwencyjna", "omp": "OpenMP", "mpi": "MPI (lokalnie)", "cuda": "CUDA"}
 
 
 def read(name):
@@ -40,7 +42,8 @@ def speedup_axes(ax1, ax2, pmax, xlabel):
     ax2.set_ylabel("efektywnosc E(p)")
     ax2.set_ylim(0, 1.2)
     for ax in (ax1, ax2):
-        ax.axvspan(6.5, pmax + 0.5, color="gray", alpha=0.15)  # hyper-threading
+        # szare tlo = wiecej watkow niz rdzeni (hyper-threading)
+        ax.axvspan(6.5, pmax + 0.5, color="gray", alpha=0.15)
         ax.set_xlabel(xlabel)
         ax.grid(alpha=0.3)
         ax.legend(fontsize=8)
@@ -141,7 +144,7 @@ if batch is not None:
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
     for ax, typ in zip(axes, ["classic", "blocked"]):
         g = batch[batch["type"] == typ].groupby("batch")[["t_in", "t_query", "t_out"]].median() * 1000
-        # batch 0 to wszystko naraz, przesuwamy na koniec
+        # partia 0 (wszystko naraz) na koniec wykresu
         g = pd.concat([g[g.index > 0], g[g.index == 0]])
         labels = [str(b) if b > 0 else "wszystko" for b in g.index]
         x = range(len(g))
@@ -157,8 +160,214 @@ if batch is not None:
     fig.suptitle("CUDA - czasy a rozmiar partii")
     save(fig, "e5_cuda_batch.png")
 
-# podsumowanie - najlepsza konfiguracja kazdej wersji
+# zapytania/s liczone razem z rozdzieleniem (mpi) albo kopiowaniem (cuda) i zebraniem wynikow
+def add_full(df):
+    df["t_full"] = df["t_in"] + df["t_query"] + df["t_out"]
+    df["mqps_full"] = df["q"] / df["t_full"] / 1e6
+    return df
+
+
+# linia dla kazdej wersji, osobny wykres dla kazdego typu filtra
+def per_version(df, xcol, ycol, xlabel, ylabel, title, name, logx=False, logy=True):
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
+    for ax, typ in zip(axes, ["classic", "blocked"]):
+        for v in versions:
+            d = df[(df["type"] == typ) & (df["version"] == v)]
+            if len(d) == 0:
+                continue
+            g = d.groupby(xcol)[ycol].median()
+            ax.plot(g.index, g.values, "o-", label=versions[v])
+        if logx:
+            ax.set_xscale("log")
+        if logy:
+            ax.set_yscale("log")
+        ax.set_xlabel(xlabel)
+        ax.set_title(names[typ])
+        ax.grid(alpha=0.3, which="both")
+        ax.legend(fontsize=8)
+    axes[0].set_ylabel(ylabel)
+    fig.suptitle(title)
+    save(fig, name)
+
+
+# e2 - porownanie przy tym samym fpr
+e2 = read("e2_test.csv")
+if e2 is not None:
+    e2 = add_full(e2)
+    targets = [0.01, 0.001, 0.0001]
+    # do kazdego pomiaru przypisujemy najblizszy (w skali log) docelowy fpr
+    e2["target"] = [min(targets, key=lambda t: abs(np.log10(max(f, 1e-9)) - np.log10(t))) for f in e2["fpr"]]
+    rows = []
+    for target in targets:
+        for typ in ["classic", "blocked"]:
+            d = e2[(e2["target"] == target) & (e2["type"] == typ)]
+            if len(d) == 0:
+                continue
+            row = {
+                "fpr_docelowy": target,
+                "filtr": names[typ],
+                "bity_na_klucz": round(d["bpk"].iloc[0], 2),
+                "k": d["k"].iloc[0],
+                "pamiec_filtra_MB": round(d["m"].iloc[0] / 8e6, 3),
+                "fpr_test": d["fpr"].iloc[0],
+            }
+            for v in versions:
+                dv = d[d["version"] == v]
+                if len(dv) > 0:
+                    row["mln_q_s_" + v] = round(dv["q"].iloc[0] / dv["t_query"].median() / 1e6, 1)
+                    row["mln_q_s_z_transf_" + v] = round(dv["mqps_full"].median(), 1)
+            rows.append(row)
+    e2s = pd.DataFrame(rows)
+    print(e2s.to_string(index=False))
+    e2s.to_csv("results/e2_summary.csv", index=False)
+
+    labels = ["%g%%" % (t * 100) for t in targets]
+    x = np.arange(len(targets))
+    fig, ax = plt.subplots(figsize=(7, 4.2))
+    for i, typ in enumerate(["classic", "blocked"]):
+        s = e2s[e2s["filtr"] == names[typ]].set_index("fpr_docelowy").reindex(targets)
+        ax.bar(x + (i - 0.5) * 0.35, s["bity_na_klucz"], 0.35, label=names[typ])
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels)
+    ax.set_xlabel("docelowy FPR")
+    ax.set_ylabel("bity na klucz (pamiec)")
+    ax.set_title("pamiec potrzebna do uzyskania tego samego FPR")
+    ax.grid(alpha=0.3, axis="y")
+    ax.legend()
+    save(fig, "e2_memory.png")
+
+    fig, axes = plt.subplots(1, 4, figsize=(14, 4))
+    for ax, v in zip(axes, versions):
+        for i, typ in enumerate(["classic", "blocked"]):
+            s = e2s[e2s["filtr"] == names[typ]].set_index("fpr_docelowy").reindex(targets)
+            if "mln_q_s_" + v in s:
+                ax.bar(x + (i - 0.5) * 0.35, s["mln_q_s_" + v], 0.35, label=names[typ])
+        ax.set_xticks(x)
+        ax.set_xticklabels(labels)
+        ax.set_title(versions[v])
+        ax.set_xlabel("docelowy FPR")
+        ax.grid(alpha=0.3, axis="y")
+    axes[0].set_ylabel("mln zapytan/s (rdzen)")
+    axes[0].legend(fontsize=8)
+    fig.suptitle("szybkosc przy tym samym FPR")
+    save(fig, "e2_speed.png")
+
+# e6 - udzial trafien
+e6 = read("e6_hit.csv")
+if e6 is not None:
+    e6 = add_full(e6)
+    per_version(e6, "hit", "mqps_full", "udzial trafien", "mln zapytan/s",
+                "wplyw udzialu trafien (z transferami i komunikacja)", "e6_hit.png")
+
+# e7 - wielkosc partii
+e7 = read("e7_batch.csv")
+if e7 is not None:
+    e7 = add_full(e7)
+    # partia 0 = wszystkie zapytania naraz
+    e7["batch_real"] = e7["batch"].where(e7["batch"] > 0, e7["q"])
+    per_version(e7, "batch_real", "mqps_full", "rozmiar partii", "mln zapytan/s",
+                "przepustowosc a rozmiar partii (z transferami i komunikacja)", "e7_batch.png", logx=True)
+
+    # p95 ma sens tylko przy wielu partiach w jednym uruchomieniu
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
+    for ax, typ in zip(axes, ["classic", "blocked"]):
+        for v in versions:
+            d = e7[(e7["type"] == typ) & (e7["version"] == v) & (e7["batches"] >= 20)]
+            if len(d) == 0:
+                continue
+            g = d.groupby("batch_real")[["t_batch_med", "t_batch_p95"]].median() * 1000
+            line = ax.plot(g.index, g["t_batch_med"], "o-", label=versions[v] + " mediana")
+            ax.plot(g.index, g["t_batch_p95"], "x--", color=line[0].get_color(), label=versions[v] + " P95")
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlabel("rozmiar partii")
+        ax.set_title(names[typ])
+        ax.grid(alpha=0.3, which="both")
+        ax.legend(fontsize=7)
+    axes[0].set_ylabel("czas jednej partii [ms]")
+    fig.suptitle("czas pojedynczej partii (tylko uruchomienia z co najmniej 20 partiami)")
+    save(fig, "e7_batch_latency.png")
+
+# e9 - przesiew dwuetapowy
+e9 = read("e9_two.csv")
+if e9 is not None:
+    e9["rejected"] = (e9["tn"] + e9["fn"]) / e9["q"] * 100
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
+    for ax, typ in zip(axes, ["classic", "blocked"]):
+        g = e9[e9["type"] == typ].groupby("hit")[["t_exact", "t_query", "t_two", "rejected"]].median()
+        x = np.arange(len(g))
+        ax.bar(x - 0.2, g["t_exact"], 0.4, label="tylko zbior dokladny")
+        ax.bar(x + 0.2, g["t_query"], 0.4, label="filtr")
+        ax.bar(x + 0.2, g["t_two"], 0.4, bottom=g["t_query"], label="zbior dokladny po filtrze")
+        for i, r in enumerate(g["rejected"]):
+            ax.text(i + 0.2, g["t_query"].iloc[i] + g["t_two"].iloc[i], "odrzucone\n%.0f%%" % r,
+                    ha="center", va="bottom", fontsize=8)
+        ax.set_xticks(x)
+        ax.set_xticklabels(["hit=%g" % h for h in g.index])
+        ax.set_title(names[typ])
+        ax.grid(alpha=0.3, axis="y")
+        ax.legend(fontsize=8)
+    axes[0].set_ylabel("czas [s]")
+    fig.suptitle("przesiew dwuetapowy (wersja sekwencyjna)")
+    save(fig, "e9_two_stage.png")
+
+# e10 - zapelnienie i rozmiar
+fill = read("e10_fill.csv")
+if fill is not None:
+    fill = add_full(fill)
+    fill["b"] = fill["bpk"].round()
+    per_version(fill, "b", "mqps_full", "bity na klucz (pamiec filtra)", "mln zapytan/s",
+                "szybkosc a zapelnienie filtra", "e10_fill.png")
+
+size = read("e10_size.csv")
+if size is not None:
+    size = add_full(size)
+    size["filter_mb"] = size["m"] / 8e6
+    per_version(size, "filter_mb", "mqps_full", "rozmiar filtra [MB]", "mln zapytan/s",
+                "szybkosc a rozmiar filtra (L2 gpu 2 MB, L3 cpu 12 MB)", "e10_size.png", logx=True)
+
+gq = read("e10_gpu_q.csv")
+if gq is not None:
+    fig, ax = plt.subplots(figsize=(7, 4.2))
+    for typ in ["classic", "blocked"]:
+        g = gq[gq["type"] == typ].groupby("q")[["t_in", "t_query", "t_out"]].median()
+        ax.plot(g.index, g.index / g["t_query"] / 1e9, "o-", label=names[typ] + " - sam kernel")
+        ax.plot(g.index, g.index / (g["t_in"] + g["t_query"] + g["t_out"]) / 1e9, "x--",
+                label=names[typ] + " - z kopiowaniem")
+    ax.set_xscale("log")
+    ax.set_xlabel("liczba zapytan")
+    ax.set_ylabel("mld zapytan/s")
+    ax.set_title("CUDA - rozmiar danych")
+    ax.grid(alpha=0.3, which="both")
+    ax.legend(fontsize=8)
+    save(fig, "e10_gpu_q.png")
+
+# przyspieszenie calego programu, razem z wczytaniem i budowa
+if omp is not None and mpi is not None:
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.2))
+    for typ in ["classic", "blocked"]:
+        speedup(ax1, ax2, omp[(omp["type"] == typ) & (omp["build_mode"] == "atomic")], "t_total",
+                "OpenMP " + names[typ])
+        speedup(ax1, ax2, mpi[mpi["type"] == typ], "t_total", "MPI (lokalnie) " + names[typ])
+    speedup_axes(ax1, ax2, max(omp["workers"].max(), mpi["workers"].max()), "liczba watkow / procesow")
+    fig.suptitle("przyspieszenie czasu calkowitego")
+    save(fig, "e34_total.png")
+
+# narzut wersji rownoleglej przy 1 watku / 1 procesie wzgledem wersji sekwencyjnej
 seq = read("e8_seq.csv")
+if seq is not None and omp is not None and mpi is not None:
+    rows = []
+    for typ in ["classic", "blocked"]:
+        t_seq = seq[seq["type"] == typ]["t_query"].median()
+        t_omp = omp[(omp["type"] == typ) & (omp["workers"] == 1) & (omp["build_mode"] == "atomic")]["t_query"].median()
+        t_mpi = mpi[(mpi["type"] == typ) & (mpi["workers"] == 1)]["t_query"].median()
+        rows.append({"filtr": names[typ], "seq_ms": round(t_seq * 1000, 1), "omp_p1_ms": round(t_omp * 1000, 1),
+                     "mpi_p1_ms": round(t_mpi * 1000, 1)})
+    overhead = pd.DataFrame(rows)
+    print(overhead.to_string(index=False))
+    overhead.to_csv("results/overhead_p1.csv", index=False)
+
+# podsumowanie - najlepsza konfiguracja kazdej wersji
 rows = []
 for typ in ["classic", "blocked"]:
     cases = []
