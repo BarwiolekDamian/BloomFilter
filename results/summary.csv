@@ -1,9 +1,9 @@
 wersja,filtr,konfiguracja,zapytania_ms,q25_ms,q75_ms,mln_zapytan_s,calosc_ms,pamiec_MB
-seq,klasyczny,workers=1,1055.17,1032.84,1175.27,19.0,1320.1,2.5
-omp,klasyczny,workers=10,151.57,149.98,170.09,132.0,344.7,2.5
-mpi (lokalnie),klasyczny,workers=6,491.57,489.51,520.56,40.7,965.1,15.0
-cuda,klasyczny,block=64,13.74,13.53,13.86,1456.1,202.0,198.5
-seq,blokowy,workers=1,1417.2,1355.98,1664.61,14.1,1655.4,2.5
-omp,blokowy,workers=10,173.28,168.7,175.44,115.4,345.0,2.5
-mpi (lokalnie),blokowy,workers=10,309.79,308.34,312.76,64.6,701.2,25.0
-cuda,blokowy,block=128,8.23,8.2,8.82,2429.2,210.4,198.5
+seq,klasyczny,workers=1,862.36,856.01,863.95,23.2,1076.3,2.5
+omp,klasyczny,workers=12,110.09,109.84,111.68,181.7,262.9,2.5
+mpi (lokalnie),klasyczny,workers=4,327.07,323.36,328.31,61.1,601.3,10.0
+cuda,klasyczny,block=512,13.27,13.27,13.28,1507.2,183.4,198.5
+seq,blokowy,workers=1,945.85,943.41,945.93,21.1,1101.2,2.5
+omp,blokowy,workers=10,122.49,121.77,122.56,163.3,268.4,2.5
+mpi (lokalnie),blokowy,workers=10,223.54,222.16,224.29,89.5,546.3,25.0
+cuda,blokowy,block=32,7.82,7.82,7.87,2556.9,174.1,198.5

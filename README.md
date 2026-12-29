@@ -92,7 +92,7 @@ python scripts/plot.py
 ```
 
 `env_info.sh` zapisuje informacje o komputerze, `run_experiments.sh` robi pomiary (każda konfiguracja
-1 raz na rozgrzewkę i 5 razy pomiar, każdy pomiar to osobne uruchomienie programu), wyniki są
+1 raz na rozgrzewkę i 5 razy pomiar, każdy pomiar to osobne uruchomienie programu; końcowe pomiary robiliśmy z `REPS=7`), wyniki są
 w `results/raw/`. `plot.py` robi wykresy do `results/plots/` i tabelki w `results/`.
 U nas `plot.py` odpalaliśmy pythonem z Windowsa.
 

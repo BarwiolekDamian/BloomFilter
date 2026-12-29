@@ -1,0 +1,3 @@
+filtr,seq_ms,omp_p1_ms,mpi_p1_ms
+klasyczny,862.4,886.8,871.8
+blokowy,945.8,906.4,920.6
