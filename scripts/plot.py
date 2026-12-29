@@ -9,6 +9,8 @@ import matplotlib.pyplot as plt
 RAW = "results/raw/"
 OUT = "results/plots/"
 os.makedirs(OUT, exist_ok=True)
+REPORT = "report/wykresy/"
+os.makedirs(REPORT, exist_ok=True)
 
 names = {"classic": "klasyczny", "blocked": "blokowy"}
 versions = {"seq": "sekwencyjna", "omp": "OpenMP", "mpi": "MPI (lokalnie)", "cuda": "CUDA"}
@@ -24,6 +26,8 @@ def read(name):
 def save(fig, name):
     fig.tight_layout()
     fig.savefig(OUT + name, dpi=120)
+    # kopia do sprawozdania, zeby wszystko bylo w jednym miejscu
+    fig.savefig(REPORT + name, dpi=120)
     plt.close(fig)
     print("zapisano", name)
 
@@ -39,7 +43,7 @@ def speedup(ax1, ax2, df, column, label):
 def speedup_axes(ax1, ax2, pmax, xlabel):
     ax1.plot([1, pmax], [1, pmax], "k--", label="idealne")
     ax1.set_ylabel("przyspieszenie S(p)")
-    ax2.set_ylabel("efektywnosc E(p)")
+    ax2.set_ylabel("efektywność E(p)")
     ax2.set_ylim(0, 1.2)
     for ax in (ax1, ax2):
         # szare tlo = wiecej watkow niz rdzeni (hyper-threading)
@@ -76,7 +80,7 @@ if omp is not None:
     for typ in ["classic", "blocked"]:
         df = omp[(omp["type"] == typ) & (omp["build_mode"] == "atomic")]
         speedup(ax1, ax2, df, "t_query", names[typ])
-    speedup_axes(ax1, ax2, pmax, "liczba watkow")
+    speedup_axes(ax1, ax2, pmax, "liczba wątków")
     fig.suptitle("OpenMP - zapytania")
     save(fig, "e3_omp_query.png")
 
@@ -85,7 +89,7 @@ if omp is not None:
         for build in ["atomic", "local"]:
             df = omp[(omp["type"] == typ) & (omp["build_mode"] == build)]
             speedup(ax1, ax2, df, "t_build", names[typ] + " " + build)
-    speedup_axes(ax1, ax2, pmax, "liczba watkow")
+    speedup_axes(ax1, ax2, pmax, "liczba wątków")
     fig.suptitle("OpenMP - budowa filtra")
     save(fig, "e3_omp_build.png")
 
@@ -104,7 +108,7 @@ if mpi is not None:
         df = mpi[mpi["type"] == typ]
         speedup(ax1, ax2, df, "t_query", names[typ] + " - zapytania")
         speedup(ax1, ax2, df, "t_after", names[typ] + " - z rozdzieleniem i zebraniem")
-    speedup_axes(ax1, ax2, pmax, "liczba procesow")
+    speedup_axes(ax1, ax2, pmax, "liczba procesów")
     fig.suptitle("MPI (" + where + ")")
     save(fig, "e4_mpi_speedup.png")
 
@@ -113,12 +117,12 @@ if mpi is not None:
         g = mpi[mpi["type"] == typ].groupby("workers")
         ax1.plot(g["t_dist"].median() * 1000, "o-", label=names[typ])
         ax2.plot((mpi["q"].iloc[0] / g["t_after"].median()) / 1e6, "o-", label=names[typ])
-    ax1.set_title("czas rozeslania filtra (%.1f MB)" % (mpi["m"].iloc[0] / 8e6))
+    ax1.set_title("czas rozesłania filtra (%.1f MB)" % (mpi["m"].iloc[0] / 8e6))
     ax1.set_ylabel("ms")
-    ax2.set_title("zapytania po rozeslaniu filtra")
-    ax2.set_ylabel("mln zapytan/s")
+    ax2.set_title("zapytania po rozesłaniu filtra")
+    ax2.set_ylabel("mln zapytań/s")
     for ax in (ax1, ax2):
-        ax.set_xlabel("liczba procesow")
+        ax.set_xlabel("liczba procesów")
         ax.grid(alpha=0.3)
         ax.legend()
     fig.suptitle("MPI (" + where + ")")
@@ -132,8 +136,8 @@ if cuda is not None:
         g = cuda[cuda["type"] == typ].groupby("block")["qps"].median() / 1e9
         ax.plot(g.index, g.values, "o-", label=names[typ])
     ax.set_xscale("log", base=2)
-    ax.set_xlabel("watki w bloku")
-    ax.set_ylabel("mld zapytan/s (sam kernel)")
+    ax.set_xlabel("wątki w bloku")
+    ax.set_ylabel("mld zapytań/s (sam kernel)")
     ax.set_title("CUDA - rozmiar bloku")
     ax.grid(alpha=0.3)
     ax.legend()
@@ -148,7 +152,7 @@ if batch is not None:
         g = pd.concat([g[g.index > 0], g[g.index == 0]])
         labels = [str(b) if b > 0 else "wszystko" for b in g.index]
         x = range(len(g))
-        ax.bar(x, g["t_in"], label="kopiowanie na gpu")
+        ax.bar(x, g["t_in"], label="kopiowanie na GPU")
         ax.bar(x, g["t_query"], bottom=g["t_in"], label="kernel")
         ax.bar(x, g["t_out"], bottom=g["t_in"] + g["t_query"], label="kopiowanie maski")
         ax.set_xticks(list(x))
@@ -230,8 +234,8 @@ if e2 is not None:
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
     ax.set_xlabel("docelowy FPR")
-    ax.set_ylabel("bity na klucz (pamiec)")
-    ax.set_title("pamiec potrzebna do uzyskania tego samego FPR")
+    ax.set_ylabel("bity na klucz (pamięć)")
+    ax.set_title("pamięć potrzebna do uzyskania tego samego FPR")
     ax.grid(alpha=0.3, axis="y")
     ax.legend()
     save(fig, "e2_memory.png")
@@ -247,17 +251,17 @@ if e2 is not None:
         ax.set_title(versions[v])
         ax.set_xlabel("docelowy FPR")
         ax.grid(alpha=0.3, axis="y")
-    axes[0].set_ylabel("mln zapytan/s (rdzen)")
+    axes[0].set_ylabel("mln zapytań/s (rdzeń)")
     axes[0].legend(fontsize=8)
-    fig.suptitle("szybkosc przy tym samym FPR")
+    fig.suptitle("szybkość przy tym samym FPR")
     save(fig, "e2_speed.png")
 
 # e6 - udzial trafien
 e6 = read("e6_hit.csv")
 if e6 is not None:
     e6 = add_full(e6)
-    per_version(e6, "hit", "mqps_full", "udzial trafien", "mln zapytan/s",
-                "wplyw udzialu trafien (z transferami i komunikacja)", "e6_hit.png")
+    per_version(e6, "hit", "mqps_full", "udział trafień", "mln zapytań/s",
+                "wpływ udziału trafień (z transferami i komunikacją)", "e6_hit.png")
 
 # e7 - wielkosc partii
 e7 = read("e7_batch.csv")
@@ -265,8 +269,8 @@ if e7 is not None:
     e7 = add_full(e7)
     # partia 0 = wszystkie zapytania naraz
     e7["batch_real"] = e7["batch"].where(e7["batch"] > 0, e7["q"])
-    per_version(e7, "batch_real", "mqps_full", "rozmiar partii", "mln zapytan/s",
-                "przepustowosc a rozmiar partii (z transferami i komunikacja)", "e7_batch.png", logx=True)
+    per_version(e7, "batch_real", "mqps_full", "rozmiar partii", "mln zapytań/s",
+                "przepustowość a rozmiar partii (z transferami i komunikacją)", "e7_batch.png", logx=True)
 
     # p95 ma sens tylko przy wielu partiach w jednym uruchomieniu
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
@@ -296,9 +300,9 @@ if e9 is not None:
     for ax, typ in zip(axes, ["classic", "blocked"]):
         g = e9[e9["type"] == typ].groupby("hit")[["t_exact", "t_query", "t_two", "rejected"]].median()
         x = np.arange(len(g))
-        ax.bar(x - 0.2, g["t_exact"], 0.4, label="tylko zbior dokladny")
+        ax.bar(x - 0.2, g["t_exact"], 0.4, label="tylko zbiór dokładny")
         ax.bar(x + 0.2, g["t_query"], 0.4, label="filtr")
-        ax.bar(x + 0.2, g["t_two"], 0.4, bottom=g["t_query"], label="zbior dokladny po filtrze")
+        ax.bar(x + 0.2, g["t_two"], 0.4, bottom=g["t_query"], label="zbiór dokładny po filtrze")
         for i, r in enumerate(g["rejected"]):
             ax.text(i + 0.2, g["t_query"].iloc[i] + g["t_two"].iloc[i], "odrzucone\n%.0f%%" % r,
                     ha="center", va="bottom", fontsize=8)
@@ -316,15 +320,15 @@ fill = read("e10_fill.csv")
 if fill is not None:
     fill = add_full(fill)
     fill["b"] = fill["bpk"].round()
-    per_version(fill, "b", "mqps_full", "bity na klucz (pamiec filtra)", "mln zapytan/s",
-                "szybkosc a zapelnienie filtra", "e10_fill.png")
+    per_version(fill, "b", "mqps_full", "bity na klucz (pamięć filtra)", "mln zapytań/s",
+                "szybkość a zapełnienie filtra", "e10_fill.png")
 
 size = read("e10_size.csv")
 if size is not None:
     size = add_full(size)
     size["filter_mb"] = size["m"] / 8e6
-    per_version(size, "filter_mb", "mqps_full", "rozmiar filtra [MB]", "mln zapytan/s",
-                "szybkosc a rozmiar filtra (L2 gpu 2 MB, L3 cpu 12 MB)", "e10_size.png", logx=True)
+    per_version(size, "filter_mb", "mqps_full", "rozmiar filtra [MB]", "mln zapytań/s",
+                "szybkość a rozmiar filtra (L2 GPU 2 MB, L3 CPU 12 MB)", "e10_size.png", logx=True)
 
 gq = read("e10_gpu_q.csv")
 if gq is not None:
@@ -335,8 +339,8 @@ if gq is not None:
         ax.plot(g.index, g.index / (g["t_in"] + g["t_query"] + g["t_out"]) / 1e9, "x--",
                 label=names[typ] + " - z kopiowaniem")
     ax.set_xscale("log")
-    ax.set_xlabel("liczba zapytan")
-    ax.set_ylabel("mld zapytan/s")
+    ax.set_xlabel("liczba zapytań")
+    ax.set_ylabel("mld zapytań/s")
     ax.set_title("CUDA - rozmiar danych")
     ax.grid(alpha=0.3, which="both")
     ax.legend(fontsize=8)
@@ -349,8 +353,8 @@ if omp is not None and mpi is not None:
         speedup(ax1, ax2, omp[(omp["type"] == typ) & (omp["build_mode"] == "atomic")], "t_total",
                 "OpenMP " + names[typ])
         speedup(ax1, ax2, mpi[mpi["type"] == typ], "t_total", "MPI (lokalnie) " + names[typ])
-    speedup_axes(ax1, ax2, max(omp["workers"].max(), mpi["workers"].max()), "liczba watkow / procesow")
-    fig.suptitle("przyspieszenie czasu calkowitego")
+    speedup_axes(ax1, ax2, max(omp["workers"].max(), mpi["workers"].max()), "liczba wątków / procesów")
+    fig.suptitle("przyspieszenie czasu całkowitego")
     save(fig, "e34_total.png")
 
 # narzut wersji rownoleglej przy 1 watku / 1 procesie wzgledem wersji sekwencyjnej
@@ -405,7 +409,7 @@ if rows:
         s = summary[summary["filtr"] == names[typ]]
         ax.bar(s["wersja"], s["mln_zapytan_s"])
         ax.set_yscale("log")
-        ax.set_ylabel("mln zapytan/s")
+        ax.set_ylabel("mln zapytań/s")
         ax.set_title(names[typ])
-    fig.suptitle("porownanie wersji (najlepsze konfiguracje)")
+    fig.suptitle("porównanie wersji (najlepsze konfiguracje)")
     save(fig, "e8_summary.png")
